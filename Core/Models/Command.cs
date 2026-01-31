@@ -7,5 +7,7 @@ namespace Oroboros.Core.Models
         public int Y { get; set; }
         public string Text { get; set; } = string.Empty; // For TYPE or KEY_COMBO
         public int Duration { get; set; } // For WAIT
+        public string? Target { get; set; }
+        public bool UseVision { get; set; }
     }
 }

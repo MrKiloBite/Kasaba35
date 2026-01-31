@@ -1,4 +1,5 @@
 using System;
+using System.Drawing;
 using System.Threading;
 using Oroboros.Core.Security;
 using Oroboros.Core.Services;
@@ -7,17 +8,27 @@ using Oroboros.Core.Models;
 // --- OROBOROS CLIENT (THE BODY) ---
 // --- MAIN LOGIC LOOP ---
 
+// 0. Configuration
+string? apiKey = Environment.GetEnvironmentVariable("GEMINI_API_KEY");
+if (string.IsNullOrEmpty(apiKey))
+{
+    Console.WriteLine("[CRITICAL] GEMINI_API_KEY not set in Environment Variables.");
+    Console.WriteLine("[CRITICAL] Vision capabilities will be disabled.");
+}
+
 // 1. Initialize Safety Kernel (Watchdog)
-// This installs a global keyboard hook on a background thread to listen for F12.
 Watchdog.InstallHook();
 
-Console.WriteLine("::: OROBOROS CLIENT ONLINE :::");
+Console.WriteLine("::: OROBOROS CLIENT ONLINE (v2.0) :::");
 Console.WriteLine("[SYSTEM] AMD E1 Optimization Mode: ACTIVE");
 Console.WriteLine("[SYSTEM] Watchdog: F12 to Kill");
+
+// 2. Bootloader Sequence
+Bootloader.Init();
+
 Console.WriteLine("[SYSTEM] Listening for Brain signals...");
 
-// 2. Start Main Loop in STA Thread
-// STA is strictly required for Windows Clipboard interaction (The Bridge).
+// 3. Start Main Loop in STA Thread
 Thread mainThread = new Thread(() =>
 {
     while (true)
@@ -25,27 +36,52 @@ Thread mainThread = new Thread(() =>
         try
         {
             // STATE: IDLE -> READ_COMMAND
-            // Bridge handles the 2000ms polling interval internally.
             Command? cmd = Bridge.Listen();
 
             if (cmd != null)
             {
-                Console.WriteLine($"[RX] Command: {cmd.Action} | Payload: {cmd.Text}");
+                Console.WriteLine($"[RX] Command: {cmd.Action}");
 
-                // STATE: EXECUTE
-                Hand.Execute(cmd);
+                // STATE: RESOLVE TARGET (Cortex)
+                if (!string.IsNullOrEmpty(cmd.Target) && !string.IsNullOrEmpty(apiKey))
+                {
+                    Console.WriteLine($"[CORTEX] Searching for target: {cmd.Target}...");
 
-                // STATE: VERIFY (The Eye)
-                // Capture current visual state to confirm execution
-                string visualSnapshot = Eye.CaptureScreen();
+                    // Capture Screen
+                    string b64 = Eye.CaptureScreen();
 
-                // STATE: REPORT
-                // Send feedback to The Brain via Clipboard
-                // "VISUAL_HASH" in requirements likely refers to the snapshot data or a hash of it.
-                // sending full Base64 (resized) as requested.
-                string report = $"STATUS: SUCCESS | VISUAL: {visualSnapshot}";
+                    // Ask Gemini
+                    // Blocking call .Result is acceptable here as we are in a linear state machine loop
+                    Point? coords = Cortex.Resolve(b64, cmd.Target, apiKey).Result;
 
-                Bridge.Report(report);
+                    if (coords.HasValue)
+                    {
+                        Console.WriteLine($"[CORTEX] Target found at ({coords.Value.X}, {coords.Value.Y})");
+                        cmd.X = coords.Value.X;
+                        cmd.Y = coords.Value.Y;
+
+                        // Execute
+                        Hand.Execute(cmd);
+
+                        // Report Success
+                        Bridge.Report("STATUS: SUCCESS | TARGET_ACQUIRED");
+                    }
+                    else
+                    {
+                        Console.WriteLine("[FAIL] Target not seen.");
+                        Bridge.Report("STATUS: FAIL | TARGET_MISSING");
+                    }
+                }
+                else
+                {
+                    // Blind Mode / Direct Coordinates
+                    Hand.Execute(cmd);
+
+                    // Verify & Report
+                    string visualSnapshot = Eye.CaptureScreen();
+                    Bridge.Report($"STATUS: SUCCESS | VISUAL: {visualSnapshot}");
+                }
+
                 Console.WriteLine("[TX] Report Sent.");
             }
         }
@@ -54,7 +90,7 @@ Thread mainThread = new Thread(() =>
             Console.WriteLine($"[CRITICAL] Loop Error: {ex.Message}");
         }
 
-        // Low CPU usage when idle (State Machine Heartbeat)
+        // Low CPU usage when idle
         Thread.Sleep(100);
     }
 });
